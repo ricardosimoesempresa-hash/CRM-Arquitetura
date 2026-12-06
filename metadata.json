@@ -1,0 +1,6 @@
+{
+  "name": "Studio Vértice — Arquitetura & Legalização",
+  "description": "Plataforma integrada de captação comercial, gestão de projetos arquitetônicos e aprovações legais junto a Prefeituras, Corpo de Bombeiros, VISA e Condomínios.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
