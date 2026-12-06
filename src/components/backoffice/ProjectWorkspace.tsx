@@ -10,6 +10,8 @@ import {
   FileText,
   History,
   Layers,
+  Mail,
+  Pencil,
   Plus,
   Send,
   ShieldCheck,
@@ -56,6 +58,7 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({ project }) =
     setWorkspaceSubTab,
     setActiveView,
     setActiveProjectId,
+    updateProjectClientEmail,
     requestStageApproval,
     updateTechnicalStageStatus,
     updateLegalTrackStatus,
@@ -67,6 +70,11 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({ project }) =
     addComuniqueSe,
     resolveComuniqueSe,
   } = useStudio();
+
+  // Client portal access email editing state
+  const [editingClientEmail, setEditingClientEmail] = useState(false);
+  const [clientEmailInput, setClientEmailInput] = useState(project.clientEmail);
+  const [savingClientEmail, setSavingClientEmail] = useState(false);
 
   // Rejection modal state
   const [rejectDocId, setRejectDocId] = useState<string | null>(null);
@@ -212,6 +220,66 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({ project }) =
               <span>
                 IPTU: <span className="font-mono text-[#18181B]">{project.iptuNumber}</span>
               </span>
+            </div>
+
+            <div className="mt-2.5 flex flex-wrap items-center gap-2 text-xs">
+              <Mail className="w-3.5 h-3.5 text-[#1F4E43] shrink-0" aria-hidden="true" />
+              <span className="text-[#52525B]">Acesso Portal:</span>
+              {!editingClientEmail ? (
+                <>
+                  <span className="font-mono text-[#18181B] font-medium">{project.clientEmail}</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setClientEmailInput(project.clientEmail);
+                      setEditingClientEmail(true);
+                    }}
+                    className="inline-flex items-center gap-1 rounded-md border border-[#E4E4E7] bg-[#F8F7F4] px-2 py-0.5 text-[11px] font-medium text-[#18181B] hover:bg-zinc-200/60 cursor-pointer"
+                  >
+                    <Pencil className="w-3 h-3" />
+                    Alterar e-mail de acesso
+                  </button>
+                </>
+              ) : (
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    const trimmed = clientEmailInput.trim().toLowerCase();
+                    if (!trimmed || !trimmed.includes('@')) return;
+                    setSavingClientEmail(true);
+                    try {
+                      await updateProjectClientEmail(project.id, trimmed);
+                      setEditingClientEmail(false);
+                    } finally {
+                      setSavingClientEmail(false);
+                    }
+                  }}
+                  className="inline-flex flex-wrap items-center gap-2"
+                >
+                  <input
+                    type="email"
+                    required
+                    aria-label="E-mail de acesso do cliente ao Portal"
+                    value={clientEmailInput}
+                    onChange={(e) => setClientEmailInput(e.target.value)}
+                    className="rounded-lg border border-[#E4E4E7] bg-white px-2.5 py-1 text-xs font-mono text-[#18181B] focus:outline-none focus:border-[#1F4E43]"
+                  />
+                  <button
+                    type="submit"
+                    disabled={savingClientEmail}
+                    className="rounded-lg bg-[#1F4E43] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[#173C33] disabled:opacity-60 cursor-pointer"
+                  >
+                    {savingClientEmail ? 'Salvando...' : 'Salvar Vínculo'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setEditingClientEmail(false)}
+                    className="rounded-lg border border-[#E4E4E7] bg-white px-2.5 py-1 text-[11px] font-medium text-[#52525B] hover:text-[#18181B] cursor-pointer"
+                  >
+                    Cancelar
+                  </button>
+                </form>
+              )}
             </div>
           </div>
 
@@ -878,7 +946,7 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({ project }) =
                 type="submit"
                 className="rounded-lg bg-rose-700 px-4 py-2 text-xs font-medium text-white hover:bg-rose-800 cursor-pointer"
               >
-                Confirmar Recusa
+                Confirmar Recusa de Documento
               </button>
             </div>
           </form>
@@ -998,7 +1066,7 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({ project }) =
                 type="submit"
                 className="rounded-lg bg-[#1F4E43] px-4 py-2 text-xs font-medium text-white hover:bg-[#173C33] cursor-pointer"
               >
-                Registrar Versão
+                Registrar Nova Versão no Cofre
               </button>
             </div>
           </form>
@@ -1088,7 +1156,7 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({ project }) =
                 type="submit"
                 className="rounded-lg bg-[#18181B] px-4 py-2 text-xs font-medium text-white hover:bg-zinc-800 cursor-pointer"
               >
-                Salvar Protocolo
+                Registrar Protocolo no Órgão
               </button>
             </div>
           </form>
@@ -1185,7 +1253,7 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({ project }) =
                 type="submit"
                 className="rounded-lg bg-[#1F4E43] px-4 py-2 text-xs font-medium text-white hover:bg-[#173C33] cursor-pointer"
               >
-                Registrar Exigência
+                Registrar Exigência (Comunique-se)
               </button>
             </div>
           </form>

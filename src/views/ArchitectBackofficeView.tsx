@@ -8,8 +8,13 @@ import {
   FolderKanban,
   Inbox,
   LayoutDashboard,
+  Loader2,
   Menu,
   Search,
+  ShieldCheck,
+  Trash2,
+  UserPlus,
+  Users,
   X,
 } from 'lucide-react';
 import { useStudio } from '../context/StudioContext';
@@ -19,6 +24,7 @@ import { ProjectWorkspace } from '../components/backoffice/ProjectWorkspace';
 
 export const ArchitectBackofficeView: React.FC = () => {
   const {
+    currentUser,
     architectTab,
     setArchitectTab,
     setWorkspaceSubTab,
@@ -28,9 +34,17 @@ export const ArchitectBackofficeView: React.FC = () => {
     leads,
     selectedLeadId,
     setSelectedLeadId,
+    teamMembers,
+    isLoadingData,
+    dataError,
     updateLeadViability,
     convertLeadToProject,
+    addTeamMemberAction,
+    updateTeamMemberAction,
+    deleteTeamMemberAction,
   } = useStudio();
+
+  const isAdmin = currentUser?.tipoConta === 'admin';
 
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [leadFilter, setLeadFilter] = useState<'Todos' | LeadStatus>('Todos');
@@ -48,8 +62,16 @@ export const ArchitectBackofficeView: React.FC = () => {
   const [showConvertModal, setShowConvertModal] = useState(false);
   const [convName, setConvName] = useState('');
   const [convAddress, setConvAddress] = useState('');
+  const [convClientEmail, setConvClientEmail] = useState('');
   const [convIptu, setConvIptu] = useState('');
   const [convMatricula, setConvMatricula] = useState('');
+
+  // Team Allowlist form (Admin)
+  const [newMemberName, setNewMemberName] = useState('');
+  const [newMemberEmail, setNewMemberEmail] = useState('');
+  const [newMemberCau, setNewMemberCau] = useState('');
+  const [newMemberRole, setNewMemberRole] = useState<'arquiteto' | 'admin'>('arquiteto');
+  const [savingTeamMember, setSavingTeamMember] = useState(false);
 
   useEffect(() => {
     if (selectedLead) {
@@ -190,21 +212,45 @@ export const ArchitectBackofficeView: React.FC = () => {
       } · ${selectedLead.cityNeighborhood.split('/')[0].trim()}`
     );
     setConvAddress(`${selectedLead.cityNeighborhood}`);
+    setConvClientEmail(selectedLead.clientEmail);
     setConvIptu('');
     setConvMatricula('');
     setShowConvertModal(true);
   };
 
-  const handleConfirmConvert = (e: React.FormEvent) => {
+  const handleConfirmConvert = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedLead) return;
-    convertLeadToProject(selectedLead.id, {
+    await convertLeadToProject(selectedLead.id, {
       projectName: convName,
       address: convAddress,
       iptuNumber: convIptu,
       matriculaNumber: convMatricula,
+      clientEmail: convClientEmail.trim().toLowerCase() || selectedLead.clientEmail,
     });
     setShowConvertModal(false);
+  };
+
+  const handleAddTeamMember = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newMemberName.trim() || !newMemberEmail.trim()) return;
+    setSavingTeamMember(true);
+    try {
+      const ok = await addTeamMemberAction({
+        nomeCompleto: newMemberName.trim(),
+        email: newMemberEmail.trim().toLowerCase(),
+        registroCau: newMemberCau.trim() || undefined,
+        perfil: newMemberRole,
+      });
+      if (ok) {
+        setNewMemberName('');
+        setNewMemberEmail('');
+        setNewMemberCau('');
+        setNewMemberRole('arquiteto');
+      }
+    } finally {
+      setSavingTeamMember(false);
+    }
   };
 
   const SidebarContent = (
@@ -260,6 +306,33 @@ export const ArchitectBackofficeView: React.FC = () => {
               {leads.filter((l) => l.status !== 'Convertido').length}
             </span>
           </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setArchitectTab('equipe');
+              setMobileMenuOpen(false);
+            }}
+            className={`w-full flex items-center justify-between gap-2 rounded-lg px-3 py-2.5 text-sm font-medium transition-colors cursor-pointer ${
+              architectTab === 'equipe'
+                ? 'bg-[#1F4E43] text-white'
+                : 'text-[#52525B] hover:bg-zinc-100 hover:text-[#18181B]'
+            }`}
+          >
+            <span className="flex items-center gap-2.5">
+              <Users className="w-4 h-4 shrink-0" />
+              Equipe & Permissões
+            </span>
+            <span
+              className={`font-mono text-xs px-1.5 py-0.5 rounded tabular-nums ${
+                architectTab === 'equipe'
+                  ? 'bg-white/20 text-white'
+                  : 'bg-zinc-100 text-[#18181B]'
+              }`}
+            >
+              {teamMembers.filter((m) => m.ativo).length}
+            </span>
+          </button>
         </nav>
 
         <div>
@@ -311,8 +384,17 @@ export const ArchitectBackofficeView: React.FC = () => {
       </div>
 
       <div className="px-3 pt-4 border-t border-[#E4E4E7] text-[11px] text-[#52525B]">
-        <p className="font-medium text-[#18181B]">Arq. Beatriz Nogueira</p>
-        <p className="font-mono mt-0.5">CAU/SP A94821-0</p>
+        <p className="font-medium text-[#18181B] truncate">{currentUser?.nome || 'Equipe Studio Vértice'}</p>
+        <p className="font-mono mt-0.5 truncate">{currentUser?.email}</p>
+        <p className="font-mono text-[#1F4E43] mt-0.5">
+          {currentUser?.tipoConta === 'admin' ? 'Perfil: Administrador' : 'Perfil: Arquiteto'}
+          {(() => {
+            const cau = teamMembers.find(
+              (m) => m.email.toLowerCase() === currentUser?.email.toLowerCase()
+            )?.registroCau;
+            return cau ? ` · ${cau}` : '';
+          })()}
+        </p>
       </div>
     </div>
   );
@@ -361,9 +443,26 @@ export const ArchitectBackofficeView: React.FC = () => {
             <span className="text-xs font-mono text-[#52525B]">
               {architectTab === 'dashboard' && 'Torre de Controle'}
               {architectTab === 'leads' && 'Leads & Viabilidade'}
+              {architectTab === 'equipe' && 'Equipe & Permissões'}
               {architectTab === 'workspace' && activeProject?.name}
             </span>
           </div>
+
+          {dataError && (
+            <div
+              role="alert"
+              className="mb-5 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-medium text-red-800"
+            >
+              {dataError}
+            </div>
+          )}
+
+          {isLoadingData && projects.length === 0 && (
+            <div className="mb-5 rounded-xl border border-[#E4E4E7] bg-white p-6 flex items-center gap-3 text-sm text-[#52525B]">
+              <Loader2 className="w-4 h-4 animate-spin text-[#1F4E43]" />
+              Carregando projetos e leads do escritório...
+            </div>
+          )}
 
           {/* 1. TORRE DE CONTROLE (DASHBOARD) */}
           {architectTab === 'dashboard' && (
@@ -845,6 +944,213 @@ export const ArchitectBackofficeView: React.FC = () => {
           {architectTab === 'workspace' && activeProject && (
             <ProjectWorkspace project={activeProject} />
           )}
+
+          {/* 4. EQUIPE & PERMISSÕES (ALLOWLIST DE ARQUITETOS) */}
+          {architectTab === 'equipe' && (
+            <div className="space-y-6">
+              <div>
+                <h1 className="font-editorial text-2xl sm:text-3xl text-[#18181B]">
+                  Equipe & Permissões (Allowlist)
+                </h1>
+                <p className="text-sm text-[#52525B] mt-1">
+                  Somente os e-mails autorizados nesta lista acessam o Painel do Arquiteto. Contas
+                  públicas criadas fora dela entram exclusivamente como Cliente.
+                </p>
+              </div>
+
+              {isAdmin ? (
+                <form
+                  onSubmit={handleAddTeamMember}
+                  className="rounded-xl border border-[#E4E4E7] bg-white p-6 space-y-4"
+                >
+                  <div className="flex items-center justify-between gap-2 pb-3 border-b border-[#E4E4E7]">
+                    <h2 className="text-sm font-semibold text-[#18181B] flex items-center gap-2">
+                      <UserPlus className="w-4 h-4 text-[#1F4E43]" />
+                      Autorizar Novo E-mail de Arquiteto ou Administrador
+                    </h2>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                    <div>
+                      <label htmlFor="tm-name" className="block text-xs font-medium text-[#52525B] mb-1">
+                        Nome Completo *
+                      </label>
+                      <input
+                        id="tm-name"
+                        type="text"
+                        required
+                        value={newMemberName}
+                        onChange={(e) => setNewMemberName(e.target.value)}
+                        placeholder="Ex: Arq. Lucas Mendes"
+                        className="w-full rounded-lg border border-[#E4E4E7] px-3 py-2 text-sm text-[#18181B]"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="tm-email" className="block text-xs font-medium text-[#52525B] mb-1">
+                        E-mail Google Autorizado *
+                      </label>
+                      <input
+                        id="tm-email"
+                        type="email"
+                        required
+                        value={newMemberEmail}
+                        onChange={(e) => setNewMemberEmail(e.target.value)}
+                        placeholder="arquiteto@gmail.com"
+                        className="w-full rounded-lg border border-[#E4E4E7] px-3 py-2 text-sm font-mono text-[#18181B]"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="tm-cau" className="block text-xs font-medium text-[#52525B] mb-1">
+                        Registro CAU (opcional)
+                      </label>
+                      <input
+                        id="tm-cau"
+                        type="text"
+                        value={newMemberCau}
+                        onChange={(e) => setNewMemberCau(e.target.value)}
+                        placeholder="Ex: CAU/SP A102345-0"
+                        className="w-full rounded-lg border border-[#E4E4E7] px-3 py-2 text-sm font-mono text-[#18181B]"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="tm-role" className="block text-xs font-medium text-[#52525B] mb-1">
+                        Perfil de Acesso *
+                      </label>
+                      <select
+                        id="tm-role"
+                        value={newMemberRole}
+                        onChange={(e) => setNewMemberRole(e.target.value as 'arquiteto' | 'admin')}
+                        className="w-full rounded-lg border border-[#E4E4E7] bg-white px-3 py-2 text-sm text-[#18181B]"
+                      >
+                        <option value="arquiteto">Arquiteto (Backoffice)</option>
+                        <option value="admin">Administrador (Total)</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="flex justify-end">
+                    <button
+                      type="submit"
+                      disabled={savingTeamMember}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#1F4E43] px-4 py-2 text-xs font-medium text-white hover:bg-[#173C33] disabled:opacity-60 cursor-pointer"
+                    >
+                      <UserPlus className="w-3.5 h-3.5" />
+                      {savingTeamMember ? 'Autorizando...' : 'Autorizar E-mail na Equipe'}
+                    </button>
+                  </div>
+                </form>
+              ) : (
+                <div className="rounded-xl border border-[#E4E4E7] bg-white p-4 text-xs text-[#52525B] flex items-center gap-2">
+                  <ShieldCheck className="w-4 h-4 text-[#1F4E43] shrink-0" />
+                  <span>
+                    Modo somente leitura: apenas usuários com perfil <strong>Administrador</strong>{' '}
+                    podem incluir ou remover e-mails da equipe autorizada.
+                  </span>
+                </div>
+              )}
+
+              <div className="rounded-xl border border-[#E4E4E7] bg-white p-6">
+                <h2 className="text-base font-semibold text-[#18181B] pb-4 border-b border-[#E4E4E7]">
+                  E-mails Autorizados do Escritório ({teamMembers.length})
+                </h2>
+
+                <div className="overflow-x-auto mt-2">
+                  <table className="w-full text-left border-collapse text-sm">
+                    <thead>
+                      <tr className="border-b border-[#E4E4E7] text-xs text-[#52525B]">
+                        <th className="py-2.5 pr-4 font-medium">Profissional</th>
+                        <th className="py-2.5 px-4 font-medium">E-mail Autorizado</th>
+                        <th className="py-2.5 px-4 font-medium">CAU</th>
+                        <th className="py-2.5 px-4 font-medium">Perfil</th>
+                        <th className="py-2.5 px-4 font-medium">Status</th>
+                        {isAdmin && <th className="py-2.5 pl-4 font-medium text-right">Ações</th>}
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-zinc-100">
+                      {teamMembers.map((member) => {
+                        const isSelf =
+                          member.email.toLowerCase() === currentUser?.email.toLowerCase();
+                        return (
+                          <tr key={member.id} className="hover:bg-zinc-50/70">
+                            <td className="py-3 pr-4 font-medium text-[#18181B]">
+                              {member.nomeCompleto}
+                              {isSelf && (
+                                <span className="ml-2 text-[11px] font-mono text-[#1F4E43]">
+                                  (Você)
+                                </span>
+                              )}
+                            </td>
+                            <td className="py-3 px-4 font-mono text-xs text-[#18181B]">
+                              {member.email}
+                            </td>
+                            <td className="py-3 px-4 font-mono text-xs text-[#52525B]">
+                              {member.registroCau || '—'}
+                            </td>
+                            <td className="py-3 px-4">
+                              {isAdmin && !isSelf ? (
+                                <select
+                                  aria-label={`Perfil de ${member.email}`}
+                                  value={member.perfil}
+                                  onChange={(e) =>
+                                    updateTeamMemberAction(member.id, {
+                                      perfil: e.target.value as 'admin' | 'arquiteto',
+                                    })
+                                  }
+                                  className="rounded-lg border border-[#E4E4E7] bg-white px-2.5 py-1 text-xs font-medium text-[#18181B]"
+                                >
+                                  <option value="arquiteto">Arquiteto</option>
+                                  <option value="admin">Admin</option>
+                                </select>
+                              ) : (
+                                <span className="font-mono text-xs text-[#1F4E43] font-medium">
+                                  {member.perfil === 'admin' ? 'Admin' : 'Arquiteto'}
+                                </span>
+                              )}
+                            </td>
+                            <td className="py-3 px-4">
+                              {isAdmin && !isSelf ? (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    updateTeamMemberAction(member.id, { ativo: !member.ativo })
+                                  }
+                                  className={`rounded-md border px-2.5 py-1 text-xs font-medium cursor-pointer ${
+                                    member.ativo
+                                      ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                                      : 'border-zinc-200 bg-zinc-100 text-zinc-600'
+                                  }`}
+                                >
+                                  {member.ativo ? 'Ativo' : 'Suspenso'}
+                                </button>
+                              ) : (
+                                <span className="text-xs font-medium text-emerald-800">
+                                  {member.ativo ? 'Ativo' : 'Suspenso'}
+                                </span>
+                              )}
+                            </td>
+                            {isAdmin && (
+                              <td className="py-3 pl-4 text-right">
+                                <button
+                                  type="button"
+                                  disabled={isSelf}
+                                  onClick={() => deleteTeamMemberAction(member.id)}
+                                  aria-label={`Remover ${member.email} da equipe`}
+                                  className="inline-flex items-center gap-1 rounded-lg border border-rose-200 px-2.5 py-1 text-xs font-medium text-rose-700 hover:bg-rose-50 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                  Remover
+                                </button>
+                              </td>
+                            )}
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          )}
         </main>
       </div>
 
@@ -902,6 +1208,21 @@ export const ArchitectBackofficeView: React.FC = () => {
                 value={convAddress}
                 onChange={(e) => setConvAddress(e.target.value)}
                 className="w-full rounded-lg border border-[#E4E4E7] px-3 py-2 text-sm"
+              />
+            </div>
+
+            <div>
+              <label htmlFor="conv-email" className="block text-xs font-medium text-[#52525B] mb-1">
+                E-mail do Cliente para Acesso ao Portal *
+              </label>
+              <input
+                id="conv-email"
+                type="email"
+                required
+                value={convClientEmail}
+                onChange={(e) => setConvClientEmail(e.target.value)}
+                placeholder="cliente@empresa.com.br"
+                className="w-full rounded-lg border border-[#E4E4E7] px-3 py-2 text-sm font-mono"
               />
             </div>
 

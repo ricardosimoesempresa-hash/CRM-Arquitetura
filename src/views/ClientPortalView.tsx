@@ -18,11 +18,27 @@ import { useStudio } from '../context/StudioContext';
 import { AuditLogEntry, TechnicalStage } from '../types/aec';
 import { StatusBadge } from '../components/StatusBadge';
 import { BlueprintPreviewModal } from '../components/BlueprintPreviewModal';
+import { InstitutionalFooter, LegalModalType } from '../components/LegalCompliance';
 
-export const ClientPortalView: React.FC = () => {
-  const { projects, activeProjectId, clientUploadDoc, approveStageFormally } = useStudio();
+interface ClientPortalViewProps {
+  onOpenLegalModal: (type: LegalModalType) => void;
+  onReopenCookies: () => void;
+}
 
-  const project = projects.find((p) => p.id === activeProjectId) || projects[0];
+export const ClientPortalView: React.FC<ClientPortalViewProps> = ({
+  onOpenLegalModal,
+  onReopenCookies,
+}) => {
+  const {
+    currentUser,
+    projects,
+    activeProjectId,
+    setActiveView,
+    isLoadingData,
+    dataError,
+    clientUploadDoc,
+    approveStageFormally,
+  } = useStudio();
 
   const [commentByStage, setCommentByStage] = useState<Record<string, string>>({});
   const [confirmApprovalStage, setConfirmApprovalStage] = useState<TechnicalStage | null>(null);
@@ -34,7 +50,64 @@ export const ClientPortalView: React.FC = () => {
     rrt: string;
   } | null>(null);
 
-  if (!project) return null;
+  if (isLoadingData && projects.length === 0) {
+    return (
+      <div className="min-h-screen bg-[#F8F7F4] flex items-center justify-center p-6">
+        <div className="rounded-xl border border-[#E4E4E7] bg-white p-8 text-center max-w-md w-full">
+          <p className="text-sm font-medium text-[#18181B]">Carregando seu Portal de Obras...</p>
+          <p className="text-xs text-[#52525B] mt-1">Sincronizando dados com o servidor.</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (dataError && projects.length === 0) {
+    return (
+      <div className="min-h-screen bg-[#F8F7F4] flex items-center justify-center p-6">
+        <div className="rounded-xl border border-red-200 bg-white p-8 text-center max-w-md w-full">
+          <p className="text-sm font-semibold text-red-800">{dataError}</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (projects.length === 0) {
+    return (
+      <div className="min-h-screen bg-[#F8F7F4] flex flex-col justify-between">
+        <div className="max-w-xl mx-auto px-4 py-16 text-center">
+          <div className="rounded-xl border border-[#E4E4E7] bg-white p-8 space-y-4">
+            <h1 className="font-editorial text-2xl text-[#18181B]">
+              Nenhuma obra vinculada ainda
+            </h1>
+            <p className="text-sm text-[#52525B] leading-relaxed">
+              Você entrou com o e-mail{' '}
+              <strong className="font-mono text-[#18181B]">{currentUser?.email}</strong>. Ainda
+              não há projetos ativos vinculados a este endereço no escritório.
+            </p>
+            <p className="text-xs text-[#52525B]">
+              Caso você já tenha um projeto em andamento, peça ao arquiteto responsável para
+              vincular este e-mail ao cadastro da sua obra.
+            </p>
+            <div className="pt-2">
+              <button
+                type="button"
+                onClick={() => setActiveView('vitrine')}
+                className="rounded-xl bg-[#1F4E43] px-5 py-2.5 text-xs font-medium text-white hover:bg-[#173C33] cursor-pointer"
+              >
+                Iniciar Novo Briefing na Vitrine
+              </button>
+            </div>
+          </div>
+        </div>
+        <InstitutionalFooter
+          onOpenModal={onOpenLegalModal}
+          onReopenCookieBanner={onReopenCookies}
+        />
+      </div>
+    );
+  }
+
+  const project = projects.find((p) => p.id === activeProjectId) || projects[0];
 
   // Progress calculation
   const approvedCount = project.technicalStages.filter((s) => s.status === 'Aprovada').length;
@@ -69,30 +142,30 @@ export const ClientPortalView: React.FC = () => {
     project.responsibilityDays.client +
     project.responsibilityDays.publicOrgan;
 
-  const handleSimulateDocUpload = (docId: string, docTitle: string) => {
+  const handleSimulateDocUpload = async (docId: string, docTitle: string) => {
     const slug = docTitle
       .normalize('NFD')
       .replace(/[\u0300-\u036f]/g, '')
       .replace(/[^a-zA-Z0-9]+/g, '_')
       .slice(0, 26);
-    clientUploadDoc(project.id, docId, `${slug}_Enviado.pdf`);
+    await clientUploadDoc(project.id, docId, `${slug}_Enviado.pdf`);
   };
 
-  const handleRealFileUpload = (
+  const handleRealFileUpload = async (
     docId: string,
     e: React.ChangeEvent<HTMLInputElement>
   ) => {
     const file = e.target.files?.[0];
     if (file) {
-      clientUploadDoc(project.id, docId, file.name);
+      await clientUploadDoc(project.id, docId, file.name);
     }
     e.target.value = '';
   };
 
-  const handleConfirmFormalApproval = () => {
+  const handleConfirmFormalApproval = async () => {
     if (!confirmApprovalStage) return;
     const comment = commentByStage[confirmApprovalStage.key] || '';
-    const log = approveStageFormally(project.id, confirmApprovalStage.key, comment);
+    const log = await approveStageFormally(project.id, confirmApprovalStage.key, comment);
     if (log) setRecentReceipt(log);
     setConfirmApprovalStage(null);
   };
@@ -343,15 +416,16 @@ export const ClientPortalView: React.FC = () => {
 
                     <div className="flex flex-wrap items-center justify-between gap-3">
                       <p className="text-xs text-[#52525B]">
-                        O aceite gera registro automático com data, hora e IP no Histórico Jurídico.
+                        Para validade documental, o aceite registra data, hora e IP no Histórico
+                        Jurídico.
                       </p>
                       <button
                         type="button"
                         onClick={() => setConfirmApprovalStage(stage)}
                         className="inline-flex items-center gap-2 rounded-xl bg-[#1F4E43] px-5 py-3 text-sm font-medium text-white hover:bg-[#173C33] transition-colors cursor-pointer whitespace-nowrap"
                       >
-                        <CheckCircle2 className="w-4 h-4" />
-                        Aprovar Etapa Formalmente
+                        <CheckCircle2 className="w-4 h-4" aria-hidden="true" />
+                        Aprovar {stage.label} Formalmente
                       </button>
                     </div>
                   </div>
@@ -727,13 +801,18 @@ export const ClientPortalView: React.FC = () => {
                 onClick={handleConfirmFormalApproval}
                 className="inline-flex items-center gap-1.5 rounded-xl bg-[#1F4E43] px-5 py-2.5 text-xs font-medium text-white hover:bg-[#173C33] cursor-pointer"
               >
-                <CheckCircle2 className="w-4 h-4" />
-                Confirmar Aceite Formal
+                <CheckCircle2 className="w-4 h-4" aria-hidden="true" />
+                Registrar Aprovação de {confirmApprovalStage.label}
               </button>
             </div>
           </div>
         </div>
       )}
+
+      <InstitutionalFooter
+        onOpenModal={onOpenLegalModal}
+        onReopenCookieBanner={onReopenCookies}
+      />
 
       {/* Blueprint Preview Modal */}
       {previewDoc && (

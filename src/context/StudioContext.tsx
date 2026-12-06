@@ -1,7 +1,10 @@
-import React, { createContext, useContext, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import { onAuthStateChanged, signInWithPopup, signOut } from 'firebase/auth';
+import { auth, googleAuthProvider } from '../lib/firebase';
 import {
   AppView,
   AuditLogEntry,
+  AuthUserProfile,
   DeliverableCategory,
   Lead,
   LeadViabilityNotes,
@@ -9,12 +12,12 @@ import {
   LegalStatus,
   OrganProtocol,
   Project,
+  TeamMember,
   TechnicalStageKey,
   TechnicalStageStatus,
 } from '../types/aec';
-import { INITIAL_LEADS, INITIAL_PROJECTS } from '../data/initialData';
 
-export type ArchitectTab = 'dashboard' | 'leads' | 'workspace';
+export type ArchitectTab = 'dashboard' | 'leads' | 'workspace' | 'equipe';
 export type WorkspaceSubTab = 'trilhas' | 'cofre' | 'protocolos' | 'historico';
 
 interface BriefingInput {
@@ -37,9 +40,21 @@ interface ConvertProjectOverrides {
   address: string;
   iptuNumber: string;
   matriculaNumber: string;
+  clientEmail?: string;
 }
 
 interface StudioContextValue {
+  // Auth state
+  currentUser: AuthUserProfile | null;
+  authLoading: boolean;
+  isSigningIn: boolean;
+  authError: string | null;
+  isAuthModalOpen: boolean;
+  setIsAuthModalOpen: (open: boolean) => void;
+  signInWithGoogle: (acceptLgpd?: boolean) => Promise<boolean>;
+  logout: () => Promise<void>;
+
+  // Navigation
   activeView: AppView;
   setActiveView: (view: AppView) => void;
   architectTab: ArchitectTab;
@@ -51,31 +66,40 @@ interface StudioContextValue {
   selectedLeadId: string | null;
   setSelectedLeadId: (id: string | null) => void;
 
+  // Data
   leads: Lead[];
   projects: Project[];
+  teamMembers: TeamMember[];
+  isLoadingData: boolean;
+  dataError: string | null;
   toastMessage: string | null;
   showToast: (msg: string) => void;
 
-  addLeadFromBriefing: (input: BriefingInput) => Lead;
-  updateLeadViability: (leadId: string, notes: LeadViabilityNotes) => void;
-  convertLeadToProject: (leadId: string, overrides?: ConvertProjectOverrides) => Project | null;
+  // Actions
+  addLeadFromBriefing: (input: BriefingInput) => Promise<Lead | null>;
+  updateLeadViability: (leadId: string, notes: LeadViabilityNotes) => Promise<void>;
+  convertLeadToProject: (
+    leadId: string,
+    overrides?: ConvertProjectOverrides
+  ) => Promise<Project | null>;
+  updateProjectClientEmail: (projectId: string, clientEmail: string) => Promise<void>;
 
-  requestStageApproval: (projectId: string, stageKey: TechnicalStageKey) => void;
+  requestStageApproval: (projectId: string, stageKey: TechnicalStageKey) => Promise<void>;
   updateTechnicalStageStatus: (
     projectId: string,
     stageKey: TechnicalStageKey,
     status: TechnicalStageStatus
-  ) => void;
+  ) => Promise<void>;
   updateLegalTrackStatus: (
     projectId: string,
     organKey: LegalOrganKey,
     status: LegalStatus,
     protocolNumber?: string
-  ) => void;
+  ) => Promise<void>;
 
-  validateClientDoc: (projectId: string, docId: string) => void;
-  rejectClientDoc: (projectId: string, docId: string, reason: string) => void;
-  clientUploadDoc: (projectId: string, docId: string, fileName: string) => void;
+  validateClientDoc: (projectId: string, docId: string) => Promise<void>;
+  rejectClientDoc: (projectId: string, docId: string, reason: string) => Promise<void>;
+  clientUploadDoc: (projectId: string, docId: string, fileName: string) => Promise<void>;
 
   uploadStudioDeliverable: (
     projectId: string,
@@ -86,17 +110,17 @@ interface StudioContextValue {
       rrtNumber?: string;
       isFinalDossier?: boolean;
     }
-  ) => void;
+  ) => Promise<void>;
 
   addProtocol: (
     projectId: string,
     payload: { organ: string; protocolNumber: string; status: OrganProtocol['status'] }
-  ) => void;
+  ) => Promise<void>;
   updateProtocolStatus: (
     projectId: string,
     protocolId: string,
     status: OrganProtocol['status']
-  ) => void;
+  ) => Promise<void>;
 
   addComuniqueSe: (
     projectId: string,
@@ -106,498 +130,425 @@ interface StudioContextValue {
       deadlineDays: number;
       requiresClientAction: boolean;
     }
-  ) => void;
-  resolveComuniqueSe: (projectId: string, comuniqueId: string) => void;
+  ) => Promise<void>;
+  resolveComuniqueSe: (projectId: string, comuniqueId: string) => Promise<void>;
 
   approveStageFormally: (
     projectId: string,
     stageKey: TechnicalStageKey,
     comment?: string
-  ) => AuditLogEntry | null;
+  ) => Promise<AuditLogEntry | null>;
+
+  // Team Allowlist Actions (Admin only)
+  addTeamMemberAction: (payload: {
+    email: string;
+    nomeCompleto: string;
+    registroCau?: string;
+    perfil: 'admin' | 'arquiteto';
+  }) => Promise<boolean>;
+  updateTeamMemberAction: (
+    id: number,
+    updates: { perfil?: 'admin' | 'arquiteto'; ativo?: boolean }
+  ) => Promise<void>;
+  deleteTeamMemberAction: (id: number) => Promise<void>;
 }
 
 const StudioContext = createContext<StudioContextValue | undefined>(undefined);
 
-function formatNowBr(includeSeconds = true): string {
-  const now = new Date();
-  const dd = String(now.getDate()).padStart(2, '0');
-  const mm = String(now.getMonth() + 1).padStart(2, '0');
-  const yyyy = now.getFullYear();
-  const hh = String(now.getHours()).padStart(2, '0');
-  const min = String(now.getMinutes()).padStart(2, '0');
-  const ss = String(now.getSeconds()).padStart(2, '0');
-  return includeSeconds
-    ? `${dd}/${mm}/${yyyy} ${hh}:${min}:${ss}`
-    : `${dd}/${mm}/${yyyy} ${hh}:${min}`;
-}
-
-function formatDateOnlyBr(): string {
-  const now = new Date();
-  const dd = String(now.getDate()).padStart(2, '0');
-  const mm = String(now.getMonth() + 1).padStart(2, '0');
-  const yyyy = now.getFullYear();
-  return `${dd}/${mm}/${yyyy}`;
-}
-
 export const StudioProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [activeView, setActiveView] = useState<AppView>('vitrine');
+  const [currentUser, setCurrentUser] = useState<AuthUserProfile | null>(null);
+  const [idToken, setIdToken] = useState<string | null>(null);
+  const [authLoading, setAuthLoading] = useState(true);
+  const [isSigningIn, setIsSigningIn] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
+
+  const [activeView, setActiveViewState] = useState<AppView>('vitrine');
   const [architectTab, setArchitectTab] = useState<ArchitectTab>('dashboard');
   const [workspaceSubTab, setWorkspaceSubTab] = useState<WorkspaceSubTab>('trilhas');
-  const [projects, setProjects] = useState<Project[]>(INITIAL_PROJECTS);
-  const [leads, setLeads] = useState<Lead[]>(INITIAL_LEADS);
-  const [activeProjectId, setActiveProjectId] = useState<string>(INITIAL_PROJECTS[0].id);
-  const [selectedLeadId, setSelectedLeadId] = useState<string | null>(INITIAL_LEADS[0].id);
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [leads, setLeads] = useState<Lead[]>([]);
+  const [teamMembers, setTeamMembers] = useState<TeamMember[]>([]);
+  const [activeProjectId, setActiveProjectId] = useState<string>('');
+  const [selectedLeadId, setSelectedLeadId] = useState<string | null>(null);
+  const [isLoadingData, setIsLoadingData] = useState(false);
+  const [dataError, setDataError] = useState<string | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
-  const showToast = (msg: string) => {
+  const showToast = useCallback((msg: string) => {
     setToastMessage(msg);
     window.setTimeout(() => {
       setToastMessage((prev) => (prev === msg ? null : prev));
-    }, 3600);
-  };
+    }, 3800);
+  }, []);
 
-  const appendAudit = (
-    project: Project,
-    entry: Omit<AuditLogEntry, 'id' | 'timestamp'>
-  ): AuditLogEntry[] => {
-    const newEntry: AuditLogEntry = {
-      ...entry,
-      id: `log-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
-      timestamp: formatNowBr(true),
-    };
-    return [newEntry, ...project.auditLog];
-  };
+  const getFreshToken = useCallback(async (): Promise<string | null> => {
+    if (auth.currentUser) {
+      const fresh = await auth.currentUser.getIdToken();
+      setIdToken(fresh);
+      return fresh;
+    }
+    return idToken;
+  }, [idToken]);
 
-  const addLeadFromBriefing = (input: BriefingInput): Lead => {
-    const newLead: Lead = {
-      id: `lead-${Date.now()}`,
-      demandType: input.demandType,
-      cityNeighborhood: input.cityNeighborhood,
-      propertyType: input.propertyType,
-      inCondominium: input.inCondominium,
-      condominiumName: input.condominiumName,
-      docsInHand: input.docsInHand,
-      attachedFiles: input.attachedFiles,
-      estimatedAreaM2: input.estimatedAreaM2,
-      investmentRange: input.investmentRange,
-      clientName: input.clientName,
-      clientEmail: input.clientEmail,
-      clientWhatsApp: input.clientWhatsApp,
-      status: 'Novo Briefing',
-      createdAt: formatNowBr(false),
-      viability: {
-        zoning: '',
-        occupancyRate: '',
-        far: '',
-        setbacks: '',
-        summary: '',
-      },
-    };
-    setLeads((prev) => [newLead, ...prev]);
-    setSelectedLeadId(newLead.id);
-    showToast(`Briefing de ${input.clientName} recebido e enviado ao Painel do Arquiteto.`);
-    return newLead;
-  };
+  const apiFetch = useCallback(
+    async (url: string, options: RequestInit = {}, requireToken = true) => {
+      const headers = new Headers(options.headers);
+      if (!headers.has('Content-Type') && options.body) {
+        headers.set('Content-Type', 'application/json');
+      }
 
-  const updateLeadViability = (leadId: string, notes: LeadViabilityNotes) => {
-    setLeads((prev) =>
-      prev.map((lead) =>
-        lead.id === leadId
-          ? {
-              ...lead,
-              status: lead.status === 'Novo Briefing' ? 'Em Viabilidade' : lead.status,
-              viability: notes,
+      if (requireToken) {
+        const token = await getFreshToken();
+        if (!token) {
+          throw new Error('Faça login para acessar esta funcionalidade.');
+        }
+        headers.set('Authorization', `Bearer ${token}`);
+      }
+
+      const res = await fetch(url, { ...options, headers });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || `Erro na requisição (${res.status}).`);
+      }
+      return data;
+    },
+    [getFreshToken]
+  );
+
+  const loadWorkspaceData = useCallback(
+    async (userProfile: AuthUserProfile, token: string) => {
+      setIsLoadingData(true);
+      setDataError(null);
+      try {
+        const headers = { Authorization: `Bearer ${token}` };
+        const isStaff =
+          userProfile.tipoConta === 'admin' || userProfile.tipoConta === 'arquiteto';
+
+        const projRes = await fetch('/api/projects', { headers });
+        if (!projRes.ok) {
+          const err = await projRes.json().catch(() => ({}));
+          throw new Error(err.error || 'Erro ao carregar projetos.');
+        }
+        const loadedProjects: Project[] = await projRes.json();
+        setProjects(loadedProjects);
+        if (loadedProjects.length > 0) {
+          setActiveProjectId((prev) =>
+            loadedProjects.some((p) => p.id === prev) ? prev : loadedProjects[0].id
+          );
+        } else {
+          setActiveProjectId('');
+        }
+
+        if (isStaff) {
+          const [leadsRes, teamRes] = await Promise.all([
+            fetch('/api/leads', { headers }),
+            fetch('/api/team', { headers }),
+          ]);
+          if (leadsRes.ok) {
+            const loadedLeads: Lead[] = await leadsRes.json();
+            setLeads(loadedLeads);
+            if (loadedLeads.length > 0) {
+              setSelectedLeadId((prev) =>
+                prev && loadedLeads.some((l) => l.id === prev) ? prev : loadedLeads[0].id
+              );
             }
-          : lead
-      )
-    );
-    showToast('Estudo de viabilidade e zoneamento salvo.');
+          }
+          if (teamRes.ok) {
+            const loadedTeam: TeamMember[] = await teamRes.json();
+            setTeamMembers(loadedTeam);
+          }
+        } else {
+          setLeads([]);
+          setTeamMembers([]);
+        }
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : 'Erro ao carregar dados do servidor.';
+        setDataError(msg);
+      } finally {
+        setIsLoadingData(false);
+      }
+    },
+    []
+  );
+
+  const refreshData = useCallback(async () => {
+    if (!currentUser) return;
+    const token = await getFreshToken();
+    if (!token) return;
+    await loadWorkspaceData(currentUser, token);
+  }, [currentUser, getFreshToken, loadWorkspaceData]);
+
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, async (firebaseUser) => {
+      if (!firebaseUser) {
+        setCurrentUser(null);
+        setIdToken(null);
+        setProjects([]);
+        setLeads([]);
+        setTeamMembers([]);
+        setActiveViewState('vitrine');
+        setAuthLoading(false);
+        return;
+      }
+
+      try {
+        const token = await firebaseUser.getIdToken();
+        setIdToken(token);
+        const meRes = await fetch('/api/me', {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (!meRes.ok) {
+          throw new Error('Não foi possível validar sua sessão no servidor.');
+        }
+        const meData = await meRes.json();
+        const profile: AuthUserProfile = meData.user;
+        setCurrentUser(profile);
+        await loadWorkspaceData(profile, token);
+
+        setActiveViewState((prev) => {
+          if (prev !== 'vitrine') return prev;
+          return profile.tipoConta === 'admin' || profile.tipoConta === 'arquiteto'
+            ? 'arquiteto'
+            : 'cliente';
+        });
+      } catch (err: unknown) {
+        console.error('Erro ao inicializar sessão:', err);
+        setAuthError(err instanceof Error ? err.message : 'Erro de autenticação.');
+      } finally {
+        setAuthLoading(false);
+      }
+    });
+
+    return () => unsub();
+  }, [loadWorkspaceData]);
+
+  const signInWithGoogle = async (acceptLgpd = false): Promise<boolean> => {
+    setIsSigningIn(true);
+    setAuthError(null);
+    try {
+      const cred = await signInWithPopup(auth, googleAuthProvider);
+      const token = await cred.user.getIdToken();
+      setIdToken(token);
+
+      if (acceptLgpd) {
+        await fetch('/api/me/lgpd', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}` },
+        });
+      }
+
+      const meRes = await fetch('/api/me', {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!meRes.ok) {
+        const err = await meRes.json().catch(() => ({}));
+        throw new Error(err.error || 'Erro ao autenticar usuário.');
+      }
+      const meData = await meRes.json();
+      const profile: AuthUserProfile = meData.user;
+      setCurrentUser(profile);
+      await loadWorkspaceData(profile, token);
+
+      if (profile.tipoConta === 'admin' || profile.tipoConta === 'arquiteto') {
+        setActiveViewState('arquiteto');
+        showToast(`Bem-vindo(a), ${profile.nome}. Acesso de ${profile.tipoConta} liberado.`);
+      } else {
+        setActiveViewState('cliente');
+        showToast(`Bem-vindo(a), ${profile.nome}. Portal do Cliente conectado.`);
+      }
+      return true;
+    } catch (err: unknown) {
+      const msg =
+        err instanceof Error ? err.message : 'Não foi possível concluir o login com Google.';
+      setAuthError(msg);
+      return false;
+    } finally {
+      setIsSigningIn(false);
+    }
   };
 
-  const convertLeadToProject = (
+  const logout = async () => {
+    await signOut(auth);
+    setCurrentUser(null);
+    setIdToken(null);
+    setProjects([]);
+    setLeads([]);
+    setTeamMembers([]);
+    setActiveViewState('vitrine');
+    showToast('Sessão encerrada com segurança.');
+  };
+
+  const setActiveView = (view: AppView) => {
+    if (view === 'vitrine') {
+      setActiveViewState('vitrine');
+      return;
+    }
+    if (!currentUser) {
+      setIsAuthModalOpen(true);
+      return;
+    }
+    if (view === 'arquiteto' && currentUser.tipoConta === 'cliente') {
+      showToast('Acesso restrito a arquitetos autorizados pelo escritório.');
+      return;
+    }
+    setActiveViewState(view);
+  };
+
+  const addLeadFromBriefing = async (input: BriefingInput): Promise<Lead | null> => {
+    try {
+      const created: Lead = await apiFetch(
+        '/api/leads',
+        {
+          method: 'POST',
+          body: JSON.stringify({ ...input, aceitouLgpd: true }),
+        },
+        false
+      );
+      if (currentUser && (currentUser.tipoConta === 'admin' || currentUser.tipoConta === 'arquiteto')) {
+        await refreshData();
+      }
+      showToast(`Briefing de ${input.clientName} salvo com sucesso no banco de dados.`);
+      return created;
+    } catch (err: unknown) {
+      showToast(err instanceof Error ? err.message : 'Erro ao enviar briefing.');
+      return null;
+    }
+  };
+
+  const updateLeadViability = async (leadId: string, notes: LeadViabilityNotes) => {
+    try {
+      await apiFetch(`/api/leads/${leadId}/viability`, {
+        method: 'PATCH',
+        body: JSON.stringify(notes),
+      });
+      await refreshData();
+      showToast('Estudo de viabilidade e zoneamento salvo.');
+    } catch (err: unknown) {
+      showToast(err instanceof Error ? err.message : 'Erro ao salvar viabilidade.');
+    }
+  };
+
+  const convertLeadToProject = async (
     leadId: string,
     overrides?: ConvertProjectOverrides
-  ): Project | null => {
-    const targetLead = leads.find((l) => l.id === leadId);
-    if (!targetLead) return null;
-
-    const projectId = `proj-${Date.now()}`;
-    const hasMatricula = targetLead.docsInHand.includes('Matrícula do Imóvel');
-    const hasIptu = targetLead.docsInHand.includes('Carnê de IPTU');
-    const hasTopo = targetLead.docsInHand.includes('Levantamento Topográfico');
-
-    const defaultProjectName =
-      overrides?.projectName.trim() ||
-      `${targetLead.demandType === 'Reforma Comercial' ? 'Comercial' : 'Projeto'} ${targetLead.clientName.split(' ')[0]} · ${targetLead.cityNeighborhood.split('/')[0].trim()}`;
-
-    const isCommercial =
-      targetLead.propertyType === 'Sala Comercial' ||
-      targetLead.propertyType === 'Galpão' ||
-      targetLead.demandType === 'Reforma Comercial';
-
-    const rrtCode = String(14980000 + Math.floor(Math.random() * 19000));
-
-    const newProject: Project = {
-      id: projectId,
-      name: defaultProjectName,
-      clientName: targetLead.clientName,
-      clientEmail: targetLead.clientEmail,
-      clientPhone: targetLead.clientWhatsApp,
-      typology: `${targetLead.demandType} · ${targetLead.propertyType}`,
-      areaM2: targetLead.estimatedAreaM2 || 250,
-      address: overrides?.address.trim() || `${targetLead.cityNeighborhood} (Endereço em conferência)`,
-      cityNeighborhood: targetLead.cityNeighborhood,
-      iptuNumber: overrides?.iptuNumber.trim() || '000.000.0000-0 (A confirmar)',
-      matriculaNumber: 'Matrícula em conferência documental',
-      inCondominium: targetLead.inCondominium,
-      condominiumName: targetLead.condominiumName,
-      rrtPrincipal: `RRT CAU nº ${rrtCode}`,
-      responsibilityDays: {
-        office: 2,
-        client: 1,
-        publicOrgan: 0,
-      },
-      technicalStages: [
-        {
-          key: 'levantamento',
-          label: 'Levantamento & Briefing',
-          description: 'Conferência documental, medição in loco e validação de parâmetros urbanísticos.',
-          status: 'Em Andamento',
-          version: 1,
-          deliverableName: 'Checklist_Levantamento_v1.pdf',
-          updatedAt: formatDateOnlyBr(),
-        },
-        {
-          key: 'estudo_preliminar',
-          label: 'Estudo Preliminar',
-          description: 'Zoneamento funcional, implantação, plantas baixas e volumetria.',
-          status: 'Não Iniciada',
-          version: 0,
-          updatedAt: '—',
-        },
-        {
-          key: 'anteprojeto',
-          label: 'Anteprojeto',
-          description: 'Compatibilização com estrutura, elétrica e hidráulica.',
-          status: 'Não Iniciada',
-          version: 0,
-          updatedAt: '—',
-        },
-        {
-          key: 'projeto_legal',
-          label: 'Projeto Legal',
-          description: 'Prancha técnica legal para aprovação nos órgãos competentes.',
-          status: 'Não Iniciada',
-          version: 0,
-          updatedAt: '—',
-        },
-        {
-          key: 'executivo',
-          label: 'Projeto Executivo',
-          description: 'Caderno executivo de obra e memorial descritivo.',
-          status: 'Não Iniciada',
-          version: 0,
-          updatedAt: '—',
-        },
-      ],
-      legalTracks: [
-        {
-          organKey: 'condominio',
-          organName: targetLead.condominiumName || 'Condomínio / Associação',
-          scopeLabel: 'Análise de Diretrizes Internas',
-          status: targetLead.inCondominium ? 'Pendente' : 'Não Aplicável',
-        },
-        {
-          organKey: 'prefeitura',
-          organName: 'Prefeitura Municipal',
-          scopeLabel: 'Alvará / Licença de Obra',
-          status: 'Pendente',
-        },
-        {
-          organKey: 'bombeiros',
-          organName: 'Corpo de Bombeiros',
-          scopeLabel: isCommercial ? 'CLCB / Projeto Técnico' : 'Residencial Unifamiliar',
-          status: isCommercial ? 'Pendente' : 'Não Aplicável',
-        },
-        {
-          organKey: 'visa',
-          organName: 'Vigilância Sanitária',
-          scopeLabel: isCommercial ? 'LTA — Avaliação de Uso' : 'Não Aplicável',
-          status: isCommercial ? 'Pendente' : 'Não Aplicável',
-        },
-      ],
-      clientDocuments: [
-        {
-          id: `doc-${projectId}-1`,
-          title: 'Matrícula Atualizada do Imóvel',
-          helperText:
-            'Certidão de inteiro teor obtida no Cartório de Registro de Imóveis (emitida há menos de 30 dias).',
-          status: hasMatricula ? 'Em Análise' : 'Pendente',
-          fileName: hasMatricula ? targetLead.attachedFiles[0] || 'Matricula_Briefing.pdf' : undefined,
-          uploadedAt: hasMatricula ? formatNowBr(false) : undefined,
-        },
-        {
-          id: `doc-${projectId}-2`,
-          title: 'Carnê de IPTU (Capa e Folha de Dados)',
-          helperText: 'Folha cadastral do IPTU com inscrição e área do terreno/unidade.',
-          status: hasIptu ? 'Em Análise' : 'Pendente',
-          fileName: hasIptu ? 'IPTU_Briefing.pdf' : undefined,
-          uploadedAt: hasIptu ? formatNowBr(false) : undefined,
-        },
-        {
-          id: `doc-${projectId}-3`,
-          title: 'RG e CPF / Contrato Social do Titular',
-          helperText: 'Documento oficial do proprietário ou representante legal.',
-          status: 'Pendente',
-        },
-        {
-          id: `doc-${projectId}-4`,
-          title: 'Levantamento Topográfico Planialtimétrico',
-          helperText: 'Planta com curvas de nível e dimensões reais do imóvel.',
-          status: hasTopo ? 'Em Análise' : 'Pendente',
-          fileName: hasTopo ? 'Topografia_Briefing.pdf' : undefined,
-          uploadedAt: hasTopo ? formatNowBr(false) : undefined,
-        },
-      ],
-      deliverables: [
-        {
-          id: `del-${projectId}-1`,
-          title: 'RRT Inicial de Estudo e Viabilidade',
-          category: 'RRT / CAU',
-          stageKey: 'levantamento',
-          version: 1,
-          fileName: `RRT_${rrtCode}_Inicial.pdf`,
-          rrtNumber: rrtCode,
-          uploadedAt: formatNowBr(false),
-          author: 'Arq. Beatriz Nogueira (CAU A94821-0)',
-        },
-      ],
-      protocols: [],
-      comuniqueSes: [],
-      auditLog: [
-        {
-          id: `log-${projectId}-1`,
-          timestamp: formatNowBr(true),
-          actor: 'Arq. Beatriz Nogueira',
-          actorRole: 'Arquiteto',
-          category: 'Sistema',
-          action: 'Projeto criado a partir de Briefing Inteligente',
-          details: `Lead "${targetLead.clientName}" convertido em projeto ativo. Checklist técnico e documental instanciado.`,
-          ipAddress: '200.148.12.44',
-        },
-      ],
-      createdAt: formatDateOnlyBr(),
-    };
-
-    setProjects((prev) => [newProject, ...prev]);
-    setLeads((prev) =>
-      prev.map((l) =>
-        l.id === leadId ? { ...l, status: 'Convertido', convertedProjectId: projectId } : l
-      )
-    );
-    setActiveProjectId(projectId);
-    setArchitectTab('workspace');
-    setWorkspaceSubTab('trilhas');
-    showToast(`Projeto "${newProject.name}" criado e disponibilizado no Portal do Cliente.`);
-    return newProject;
+  ): Promise<Project | null> => {
+    try {
+      const created: Project = await apiFetch(`/api/leads/${leadId}/convert`, {
+        method: 'POST',
+        body: JSON.stringify(overrides || {}),
+      });
+      await refreshData();
+      setActiveProjectId(created.id);
+      setArchitectTab('workspace');
+      setWorkspaceSubTab('trilhas');
+      showToast(`Projeto "${created.name}" criado e vinculado a ${created.clientEmail}.`);
+      return created;
+    } catch (err: unknown) {
+      showToast(err instanceof Error ? err.message : 'Erro ao converter lead.');
+      return null;
+    }
   };
 
-  const requestStageApproval = (projectId: string, stageKey: TechnicalStageKey) => {
-    setProjects((prev) =>
-      prev.map((proj) => {
-        if (proj.id !== projectId) return proj;
-        const target = proj.technicalStages.find((s) => s.key === stageKey);
-        if (!target) return proj;
-        const nextVersion = target.version === 0 ? 1 : target.version;
-        const fileName =
-          target.deliverableName ||
-          `${target.label.replace(/\s+/g, '_')}_v${nextVersion}.pdf`;
-
-        return {
-          ...proj,
-          technicalStages: proj.technicalStages.map((s) =>
-            s.key === stageKey
-              ? {
-                  ...s,
-                  status: 'Aguardando Aprovação',
-                  version: nextVersion,
-                  deliverableName: fileName,
-                  updatedAt: formatDateOnlyBr(),
-                }
-              : s
-          ),
-          auditLog: appendAudit(proj, {
-            actor: 'Arq. Beatriz Nogueira',
-            actorRole: 'Arquiteto',
-            category: 'Documento',
-            action: `Aprovação solicitada: ${target.label} (v${nextVersion})`,
-            details: `Prancha ${fileName} enviada para aceite formal do cliente no Portal.`,
-            ipAddress: '200.148.12.44',
-          }),
-        };
-      })
-    );
-    showToast('Solicitação de aprovação enviada ao Portal do Cliente.');
+  const updateProjectClientEmail = async (projectId: string, clientEmail: string) => {
+    try {
+      await apiFetch(`/api/projects/${projectId}/client-email`, {
+        method: 'PATCH',
+        body: JSON.stringify({ clientEmail }),
+      });
+      await refreshData();
+      showToast(`Obra vinculada ao e-mail ${clientEmail}.`);
+    } catch (err: unknown) {
+      showToast(err instanceof Error ? err.message : 'Erro ao atualizar e-mail do cliente.');
+    }
   };
 
-  const updateTechnicalStageStatus = (
+  const requestStageApproval = async (projectId: string, stageKey: TechnicalStageKey) => {
+    try {
+      await apiFetch(`/api/projects/${projectId}/stages/${stageKey}/request-approval`, {
+        method: 'POST',
+      });
+      await refreshData();
+      showToast('Solicitação de aprovação enviada ao Portal do Cliente.');
+    } catch (err: unknown) {
+      showToast(err instanceof Error ? err.message : 'Erro ao solicitar aprovação.');
+    }
+  };
+
+  const updateTechnicalStageStatus = async (
     projectId: string,
     stageKey: TechnicalStageKey,
     status: TechnicalStageStatus
   ) => {
-    setProjects((prev) =>
-      prev.map((proj) => {
-        if (proj.id !== projectId) return proj;
-        const target = proj.technicalStages.find((s) => s.key === stageKey);
-        if (!target) return proj;
-        return {
-          ...proj,
-          technicalStages: proj.technicalStages.map((s) =>
-            s.key === stageKey
-              ? {
-                  ...s,
-                  status,
-                  version: s.version === 0 && status !== 'Não Iniciada' ? 1 : s.version,
-                  updatedAt: formatDateOnlyBr(),
-                }
-              : s
-          ),
-          auditLog: appendAudit(proj, {
-            actor: 'Arq. Beatriz Nogueira',
-            actorRole: 'Arquiteto',
-            category: 'Sistema',
-            action: `Etapa "${target.label}" alterada para ${status}`,
-            details: `Atualização operacional no Painel do Arquiteto.`,
-            ipAddress: '200.148.12.44',
-          }),
-        };
-      })
-    );
-    showToast(`Status da etapa atualizado para "${status}".`);
+    try {
+      await apiFetch(`/api/projects/${projectId}/stages/${stageKey}/status`, {
+        method: 'PATCH',
+        body: JSON.stringify({ status }),
+      });
+      await refreshData();
+      showToast(`Etapa atualizada para "${status}".`);
+    } catch (err: unknown) {
+      showToast(err instanceof Error ? err.message : 'Erro ao atualizar etapa.');
+    }
   };
 
-  const updateLegalTrackStatus = (
+  const updateLegalTrackStatus = async (
     projectId: string,
     organKey: LegalOrganKey,
     status: LegalStatus,
     protocolNumber?: string
   ) => {
-    setProjects((prev) =>
-      prev.map((proj) => {
-        if (proj.id !== projectId) return proj;
-        const organ = proj.legalTracks.find((l) => l.organKey === organKey);
-        if (!organ) return proj;
-        return {
-          ...proj,
-          legalTracks: proj.legalTracks.map((l) =>
-            l.organKey === organKey
-              ? {
-                  ...l,
-                  status,
-                  protocolNumber: protocolNumber ?? l.protocolNumber,
-                }
-              : l
-          ),
-          auditLog: appendAudit(proj, {
-            actor: 'Arq. Rafael Alencar',
-            actorRole: 'Arquiteto',
-            category: 'Órgão Público',
-            action: `${organ.organName}: ${status}`,
-            details: protocolNumber
-              ? `Protocolo vinculado: ${protocolNumber}.`
-              : `Status da trilha legal atualizado no workspace.`,
-            ipAddress: '200.148.12.44',
-          }),
-        };
-      })
-    );
-    showToast('Status da trilha legal atualizado.');
+    try {
+      await apiFetch(`/api/projects/${projectId}/legal/${organKey}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ status, protocolNumber }),
+      });
+      await refreshData();
+      showToast('Status da trilha legal atualizado.');
+    } catch (err: unknown) {
+      showToast(err instanceof Error ? err.message : 'Erro ao atualizar trilha legal.');
+    }
   };
 
-  const validateClientDoc = (projectId: string, docId: string) => {
-    setProjects((prev) =>
-      prev.map((proj) => {
-        if (proj.id !== projectId) return proj;
-        const doc = proj.clientDocuments.find((d) => d.id === docId);
-        if (!doc) return proj;
-        return {
-          ...proj,
-          clientDocuments: proj.clientDocuments.map((d) =>
-            d.id === docId ? { ...d, status: 'Validado', rejectionReason: undefined } : d
-          ),
-          auditLog: appendAudit(proj, {
-            actor: 'Arq. Beatriz Nogueira',
-            actorRole: 'Arquiteto',
-            category: 'Documento',
-            action: `Documento validado: ${doc.title}`,
-            details: `Arquivo ${doc.fileName || 'anexado'} conferido e aprovado pela equipe técnica.`,
-            ipAddress: '200.148.12.44',
-          }),
-        };
-      })
-    );
-    showToast('Documento validado com sucesso.');
+  const validateClientDoc = async (projectId: string, docId: string) => {
+    try {
+      await apiFetch(`/api/projects/${projectId}/client-docs/${docId}/validate`, {
+        method: 'POST',
+      });
+      await refreshData();
+      showToast('Documento validado com sucesso.');
+    } catch (err: unknown) {
+      showToast(err instanceof Error ? err.message : 'Erro ao validar documento.');
+    }
   };
 
-  const rejectClientDoc = (projectId: string, docId: string, reason: string) => {
-    setProjects((prev) =>
-      prev.map((proj) => {
-        if (proj.id !== projectId) return proj;
-        const doc = proj.clientDocuments.find((d) => d.id === docId);
-        if (!doc) return proj;
-        return {
-          ...proj,
-          clientDocuments: proj.clientDocuments.map((d) =>
-            d.id === docId ? { ...d, status: 'Recusado', rejectionReason: reason } : d
-          ),
-          auditLog: appendAudit(proj, {
-            actor: 'Arq. Beatriz Nogueira',
-            actorRole: 'Arquiteto',
-            category: 'Documento',
-            action: `Documento recusado: ${doc.title}`,
-            details: `Motivo informado ao cliente: "${reason}".`,
-            ipAddress: '200.148.12.44',
-          }),
-        };
-      })
-    );
-    showToast('Documento recusado. O cliente foi notificado no Portal.');
+  const rejectClientDoc = async (projectId: string, docId: string, reason: string) => {
+    try {
+      await apiFetch(`/api/projects/${projectId}/client-docs/${docId}/reject`, {
+        method: 'POST',
+        body: JSON.stringify({ reason }),
+      });
+      await refreshData();
+      showToast('Documento recusado. Cliente notificado no Portal.');
+    } catch (err: unknown) {
+      showToast(err instanceof Error ? err.message : 'Erro ao recusar documento.');
+    }
   };
 
-  const clientUploadDoc = (projectId: string, docId: string, fileName: string) => {
-    setProjects((prev) =>
-      prev.map((proj) => {
-        if (proj.id !== projectId) return proj;
-        const doc = proj.clientDocuments.find((d) => d.id === docId);
-        if (!doc) return proj;
-        return {
-          ...proj,
-          clientDocuments: proj.clientDocuments.map((d) =>
-            d.id === docId
-              ? {
-                  ...d,
-                  status: 'Em Análise',
-                  fileName,
-                  uploadedAt: formatNowBr(false),
-                  rejectionReason: undefined,
-                }
-              : d
-          ),
-          auditLog: appendAudit(proj, {
-            actor: proj.clientName,
-            actorRole: 'Cliente',
-            category: 'Documento',
-            action: `Upload recebido: ${doc.title}`,
-            details: `Arquivo ${fileName} enviado pelo Portal do Cliente para validação do escritório.`,
-            ipAddress: '189.104.22.87',
-          }),
-        };
-      })
-    );
-    showToast(`Arquivo "${fileName}" enviado para análise do escritório.`);
+  const clientUploadDoc = async (projectId: string, docId: string, fileName: string) => {
+    try {
+      await apiFetch(`/api/projects/${projectId}/client-docs/${docId}/upload`, {
+        method: 'POST',
+        body: JSON.stringify({ fileName }),
+      });
+      await refreshData();
+      showToast(`Arquivo "${fileName}" enviado para análise do escritório.`);
+    } catch (err: unknown) {
+      showToast(err instanceof Error ? err.message : 'Erro ao enviar documento.');
+    }
   };
 
-  const uploadStudioDeliverable = (
+  const uploadStudioDeliverable = async (
     projectId: string,
     payload: {
       title: string;
@@ -607,127 +558,52 @@ export const StudioProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       isFinalDossier?: boolean;
     }
   ) => {
-    setProjects((prev) =>
-      prev.map((proj) => {
-        if (proj.id !== projectId) return proj;
-        const existingVersions = proj.deliverables.filter((d) =>
-          payload.stageKey
-            ? d.stageKey === payload.stageKey && d.category === payload.category
-            : d.category === payload.category
-        );
-        const maxVersion = existingVersions.reduce((acc, item) => Math.max(acc, item.version), 0);
-        const nextVersion = maxVersion + 1;
-        const cleanSlug = payload.title
-          .normalize('NFD')
-          .replace(/[\u0300-\u036f]/g, '')
-          .replace(/[^a-zA-Z0-9]+/g, '_')
-          .replace(/^_|_$/g, '');
-        const fileName = `${cleanSlug}_v${nextVersion}.pdf`;
-
-        const newDeliverable = {
-          id: `del-${Date.now()}`,
-          title: payload.title,
-          category: payload.category,
-          stageKey: payload.stageKey,
-          version: nextVersion,
-          fileName,
-          rrtNumber: payload.rrtNumber,
-          uploadedAt: formatNowBr(false),
-          author: 'Arq. Beatriz Nogueira (CAU A94821-0)',
-          isFinalDossier: payload.isFinalDossier ?? payload.category !== 'Prancha Técnica',
-        };
-
-        const updatedStages = payload.stageKey
-          ? proj.technicalStages.map((s) =>
-              s.key === payload.stageKey
-                ? {
-                    ...s,
-                    version: nextVersion,
-                    deliverableName: fileName,
-                    updatedAt: formatDateOnlyBr(),
-                  }
-                : s
-            )
-          : proj.technicalStages;
-
-        return {
-          ...proj,
-          technicalStages: updatedStages,
-          deliverables: [newDeliverable, ...proj.deliverables],
-          auditLog: appendAudit(proj, {
-            actor: 'Arq. Beatriz Nogueira',
-            actorRole: 'Arquiteto',
-            category: 'Documento',
-            action: `Upload de ${payload.category} (v${nextVersion})`,
-            details: `Arquivo ${fileName} versionado no Cofre do Escritório.`,
-            ipAddress: '200.148.12.44',
-          }),
-        };
-      })
-    );
-    showToast('Nova versão registrada no Cofre de Documentos.');
+    try {
+      await apiFetch(`/api/projects/${projectId}/deliverables`, {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+      await refreshData();
+      showToast('Nova versão registrada no Cofre de Documentos.');
+    } catch (err: unknown) {
+      showToast(err instanceof Error ? err.message : 'Erro ao registrar versão.');
+    }
   };
 
-  const addProtocol = (
+  const addProtocol = async (
     projectId: string,
     payload: { organ: string; protocolNumber: string; status: OrganProtocol['status'] }
   ) => {
-    setProjects((prev) =>
-      prev.map((proj) => {
-        if (proj.id !== projectId) return proj;
-        const newProtocol: OrganProtocol = {
-          id: `prot-${Date.now()}`,
-          organ: payload.organ,
-          protocolNumber: payload.protocolNumber,
-          submittedAt: formatDateOnlyBr(),
-          daysElapsed: 0,
-          status: payload.status,
-        };
-        return {
-          ...proj,
-          protocols: [newProtocol, ...proj.protocols],
-          auditLog: appendAudit(proj, {
-            actor: 'Arq. Rafael Alencar',
-            actorRole: 'Arquiteto',
-            category: 'Órgão Público',
-            action: `Novo protocolo: ${payload.organ}`,
-            details: `Número ${payload.protocolNumber} registrado com status "${payload.status}".`,
-            ipAddress: '200.148.12.44',
-          }),
-        };
-      })
-    );
-    showToast(`Protocolo ${payload.protocolNumber} adicionado.`);
+    try {
+      await apiFetch(`/api/projects/${projectId}/protocols`, {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+      await refreshData();
+      showToast(`Protocolo ${payload.protocolNumber} registrado.`);
+    } catch (err: unknown) {
+      showToast(err instanceof Error ? err.message : 'Erro ao registrar protocolo.');
+    }
   };
 
-  const updateProtocolStatus = (
+  const updateProtocolStatus = async (
     projectId: string,
     protocolId: string,
     status: OrganProtocol['status']
   ) => {
-    setProjects((prev) =>
-      prev.map((proj) => {
-        if (proj.id !== projectId) return proj;
-        const prot = proj.protocols.find((p) => p.id === protocolId);
-        if (!prot) return proj;
-        return {
-          ...proj,
-          protocols: proj.protocols.map((p) => (p.id === protocolId ? { ...p, status } : p)),
-          auditLog: appendAudit(proj, {
-            actor: 'Arq. Rafael Alencar',
-            actorRole: 'Arquiteto',
-            category: 'Órgão Público',
-            action: `Protocolo ${prot.protocolNumber} atualizado para ${status}`,
-            details: `Órgão: ${prot.organ}.`,
-            ipAddress: '200.148.12.44',
-          }),
-        };
-      })
-    );
-    showToast(`Protocolo atualizado para "${status}".`);
+    try {
+      await apiFetch(`/api/projects/${projectId}/protocols/${protocolId}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ status }),
+      });
+      await refreshData();
+      showToast(`Protocolo atualizado para "${status}".`);
+    } catch (err: unknown) {
+      showToast(err instanceof Error ? err.message : 'Erro ao atualizar protocolo.');
+    }
   };
 
-  const addComuniqueSe = (
+  const addComuniqueSe = async (
     projectId: string,
     payload: {
       organ: string;
@@ -736,130 +612,113 @@ export const StudioProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       requiresClientAction: boolean;
     }
   ) => {
-    setProjects((prev) =>
-      prev.map((proj) => {
-        if (proj.id !== projectId) return proj;
-        const newItem = {
-          id: `com-${Date.now()}`,
-          organ: payload.organ,
-          description: payload.description,
-          deadlineDays: payload.deadlineDays,
-          requiresClientAction: payload.requiresClientAction,
-          status: 'Ativo' as const,
-          createdAt: formatDateOnlyBr(),
-        };
-        return {
-          ...proj,
-          comuniqueSes: [newItem, ...proj.comuniqueSes],
-          auditLog: appendAudit(proj, {
-            actor: 'Arq. Rafael Alencar',
-            actorRole: 'Arquiteto',
-            category: 'Órgão Público',
-            action: `Nova exigência (Comunique-se) — ${payload.organ}`,
-            details: `Prazo fatal de ${payload.deadlineDays} dias. ${
-              payload.requiresClientAction ? 'Exige ação do cliente.' : 'Tratativa interna técnica.'
-            }`,
-            ipAddress: '200.148.12.44',
-          }),
-        };
-      })
-    );
-    showToast('Exigência (Comunique-se) registrada com alerta de prazo.');
+    try {
+      await apiFetch(`/api/projects/${projectId}/comunique-se`, {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+      await refreshData();
+      showToast('Exigência (Comunique-se) registrada com alerta de prazo.');
+    } catch (err: unknown) {
+      showToast(err instanceof Error ? err.message : 'Erro ao registrar exigência.');
+    }
   };
 
-  const resolveComuniqueSe = (projectId: string, comuniqueId: string) => {
-    setProjects((prev) =>
-      prev.map((proj) => {
-        if (proj.id !== projectId) return proj;
-        const target = proj.comuniqueSes.find((c) => c.id === comuniqueId);
-        if (!target) return proj;
-        return {
-          ...proj,
-          comuniqueSes: proj.comuniqueSes.map((c) =>
-            c.id === comuniqueId
-              ? { ...c, status: 'Respondido', respondedAt: formatDateOnlyBr() }
-              : c
-          ),
-          auditLog: appendAudit(proj, {
-            actor: 'Arq. Rafael Alencar',
-            actorRole: 'Arquiteto',
-            category: 'Órgão Público',
-            action: `Comunique-se respondido — ${target.organ}`,
-            details: `Atendimento protocolado para exigência "${target.description.slice(0, 72)}...".`,
-            ipAddress: '200.148.12.44',
-          }),
-        };
-      })
-    );
-    showToast('Comunique-se marcado como Respondido.');
+  const resolveComuniqueSe = async (projectId: string, comuniqueId: string) => {
+    try {
+      await apiFetch(`/api/projects/${projectId}/comunique-se/${comuniqueId}/resolve`, {
+        method: 'POST',
+      });
+      await refreshData();
+      showToast('Comunique-se marcado como Respondido.');
+    } catch (err: unknown) {
+      showToast(err instanceof Error ? err.message : 'Erro ao responder exigência.');
+    }
   };
 
-  const approveStageFormally = (
+  const approveStageFormally = async (
     projectId: string,
     stageKey: TechnicalStageKey,
     comment?: string
-  ): AuditLogEntry | null => {
-    let createdLog: AuditLogEntry | null = null;
-    const nowFull = formatNowBr(true);
-    const nowShort = formatNowBr(false);
-    const simulatedIp = '189.104.22.87';
+  ): Promise<AuditLogEntry | null> => {
+    try {
+      const log: AuditLogEntry = await apiFetch(
+        `/api/projects/${projectId}/stages/${stageKey}/approve`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ comment }),
+        }
+      );
+      await refreshData();
+      showToast(
+        'Etapa aprovada formalmente! Próxima fase liberada e registrada no Histórico Jurídico.'
+      );
+      return log;
+    } catch (err: unknown) {
+      showToast(err instanceof Error ? err.message : 'Erro ao aprovar etapa.');
+      return null;
+    }
+  };
 
-    setProjects((prev) =>
-      prev.map((proj) => {
-        if (proj.id !== projectId) return proj;
-        const idx = proj.technicalStages.findIndex((s) => s.key === stageKey);
-        if (idx === -1) return proj;
-        const stage = proj.technicalStages[idx];
+  const addTeamMemberAction = async (payload: {
+    email: string;
+    nomeCompleto: string;
+    registroCau?: string;
+    perfil: 'admin' | 'arquiteto';
+  }): Promise<boolean> => {
+    try {
+      await apiFetch('/api/team', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+      await refreshData();
+      showToast(`E-mail ${payload.email} autorizado como ${payload.perfil}.`);
+      return true;
+    } catch (err: unknown) {
+      showToast(err instanceof Error ? err.message : 'Erro ao adicionar membro.');
+      return false;
+    }
+  };
 
-        const updatedStages = proj.technicalStages.map((s, i) => {
-          if (s.key === stageKey) {
-            return {
-              ...s,
-              status: 'Aprovada' as const,
-              approvedAt: nowShort,
-              clientComment: comment?.trim() || undefined,
-              updatedAt: formatDateOnlyBr(),
-            };
-          }
-          if (i === idx + 1 && s.status === 'Não Iniciada') {
-            return {
-              ...s,
-              status: 'Em Andamento' as const,
-              version: s.version === 0 ? 1 : s.version,
-              updatedAt: formatDateOnlyBr(),
-            };
-          }
-          return s;
-        });
+  const updateTeamMemberAction = async (
+    id: number,
+    updates: { perfil?: 'admin' | 'arquiteto'; ativo?: boolean }
+  ) => {
+    try {
+      await apiFetch(`/api/team/${id}`, {
+        method: 'PATCH',
+        body: JSON.stringify(updates),
+      });
+      await refreshData();
+      showToast('Permissões da equipe atualizadas.');
+    } catch (err: unknown) {
+      showToast(err instanceof Error ? err.message : 'Erro ao atualizar equipe.');
+    }
+  };
 
-        createdLog = {
-          id: `log-${Date.now()}-formal`,
-          timestamp: nowFull,
-          actor: proj.clientName,
-          actorRole: 'Cliente',
-          category: 'Aprovação Formal',
-          action: `Aprovação Formal: ${stage.label} (v${stage.version || 1})`,
-          details: `Aceite jurídico confirmado via Portal do Cliente (${stage.deliverableName || 'Prancha vigente'}).${
-            comment?.trim() ? ` Comentário do cliente: "${comment.trim()}".` : ''
-          } Próxima etapa técnica liberada automaticamente.`,
-          ipAddress: simulatedIp,
-        };
-
-        return {
-          ...proj,
-          technicalStages: updatedStages,
-          auditLog: [createdLog, ...proj.auditLog],
-        };
-      })
-    );
-
-    showToast('Etapa aprovada formalmente! Próxima fase liberada e registrada no Histórico Jurídico.');
-    return createdLog;
+  const deleteTeamMemberAction = async (id: number) => {
+    try {
+      await apiFetch(`/api/team/${id}`, {
+        method: 'DELETE',
+      });
+      await refreshData();
+      showToast('E-mail removido da lista de permissões.');
+    } catch (err: unknown) {
+      showToast(err instanceof Error ? err.message : 'Erro ao remover membro.');
+    }
   };
 
   return (
     <StudioContext.Provider
       value={{
+        currentUser,
+        authLoading,
+        isSigningIn,
+        authError,
+        isAuthModalOpen,
+        setIsAuthModalOpen,
+        signInWithGoogle,
+        logout,
         activeView,
         setActiveView,
         architectTab,
@@ -872,11 +731,15 @@ export const StudioProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         setSelectedLeadId,
         leads,
         projects,
+        teamMembers,
+        isLoadingData,
+        dataError,
         toastMessage,
         showToast,
         addLeadFromBriefing,
         updateLeadViability,
         convertLeadToProject,
+        updateProjectClientEmail,
         requestStageApproval,
         updateTechnicalStageStatus,
         updateLegalTrackStatus,
@@ -889,6 +752,9 @@ export const StudioProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         addComuniqueSe,
         resolveComuniqueSe,
         approveStageFormally,
+        addTeamMemberAction,
+        updateTeamMemberAction,
+        deleteTeamMemberAction,
       }}
     >
       {children}

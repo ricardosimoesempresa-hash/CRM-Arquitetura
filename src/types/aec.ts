@@ -1,5 +1,25 @@
 export type AppView = 'vitrine' | 'arquiteto' | 'cliente';
 
+export type UserRole = 'admin' | 'arquiteto' | 'cliente';
+
+export interface AuthUserProfile {
+  id: number;
+  uid: string;
+  email: string;
+  nome: string;
+  tipoConta: UserRole;
+  aceitouLgpdEm: string | null;
+}
+
+export interface TeamMember {
+  id: number;
+  email: string;
+  nomeCompleto: string;
+  registroCau: string | null;
+  perfil: 'admin' | 'arquiteto';
+  ativo: boolean;
+}
+
 export type TechnicalStageKey =
   | 'levantamento'
   | 'estudo_preliminar'

@@ -15,6 +15,7 @@ import {
 import { PORTFOLIO_CASES } from '../data/initialData';
 import { useStudio } from '../context/StudioContext';
 import { Lead, PortfolioCase } from '../types/aec';
+import { InstitutionalFooter, LegalModalType } from '../components/LegalCompliance';
 
 const DEMAND_OPTIONS: {
   value: Lead['demandType'];
@@ -64,8 +65,22 @@ const INVESTMENT_RANGES = [
   'Acima de R$ 4 mi',
 ];
 
-export const PublicShowcaseView: React.FC = () => {
-  const { addLeadFromBriefing, setActiveView, setArchitectTab } = useStudio();
+interface PublicShowcaseViewProps {
+  onOpenLegalModal: (type: LegalModalType) => void;
+  onReopenCookies: () => void;
+}
+
+export const PublicShowcaseView: React.FC<PublicShowcaseViewProps> = ({
+  onOpenLegalModal,
+  onReopenCookies,
+}) => {
+  const {
+    currentUser,
+    setIsAuthModalOpen,
+    addLeadFromBriefing,
+    setActiveView,
+    setArchitectTab,
+  } = useStudio();
 
   const [selectedCase, setSelectedCase] = useState<PortfolioCase | null>(null);
   const [heroImgFailed, setHeroImgFailed] = useState(false);
@@ -85,7 +100,9 @@ export const PublicShowcaseView: React.FC = () => {
   const [clientName, setClientName] = useState('');
   const [clientEmail, setClientEmail] = useState('');
   const [clientWhatsApp, setClientWhatsApp] = useState('');
+  const [lgpdConsent, setLgpdConsent] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
   const [submittedLead, setSubmittedLead] = useState<Lead | null>(null);
 
   const toggleDocOption = (option: string) => {
@@ -134,7 +151,7 @@ export const PublicShowcaseView: React.FC = () => {
     setStep((prev) => Math.min(4, prev + 1));
   };
 
-  const handleSubmitBriefing = (e: React.FormEvent) => {
+  const handleSubmitBriefing = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError(null);
 
@@ -146,24 +163,39 @@ export const PublicShowcaseView: React.FC = () => {
       setFormError('Informe um endereço de e-mail válido.');
       return;
     }
+    if (!lgpdConsent) {
+      setFormError(
+        'É necessário concordar com a Política de Privacidade e autorizar o uso dos dados para análise do projeto.'
+      );
+      return;
+    }
 
-    const areaParsed = Math.max(20, Number(estimatedAreaM2) || 200);
-    const created = addLeadFromBriefing({
-      demandType,
-      cityNeighborhood: cityNeighborhood.trim(),
-      propertyType,
-      inCondominium,
-      condominiumName: inCondominium ? condominiumName.trim() || undefined : undefined,
-      docsInHand: docsInHand.length > 0 ? docsInHand : ['Nenhum ainda'],
-      attachedFiles,
-      estimatedAreaM2: areaParsed,
-      investmentRange,
-      clientName: clientName.trim(),
-      clientEmail: clientEmail.trim(),
-      clientWhatsApp: clientWhatsApp.trim(),
-    });
+    setIsSubmitting(true);
+    try {
+      const areaParsed = Math.max(20, Number(estimatedAreaM2) || 200);
+      const created = await addLeadFromBriefing({
+        demandType,
+        cityNeighborhood: cityNeighborhood.trim(),
+        propertyType,
+        inCondominium,
+        condominiumName: inCondominium ? condominiumName.trim() || undefined : undefined,
+        docsInHand: docsInHand.length > 0 ? docsInHand : ['Nenhum ainda'],
+        attachedFiles,
+        estimatedAreaM2: areaParsed,
+        investmentRange,
+        clientName: clientName.trim(),
+        clientEmail: clientEmail.trim(),
+        clientWhatsApp: clientWhatsApp.trim(),
+      });
 
-    setSubmittedLead(created);
+      if (created) {
+        setSubmittedLead(created);
+      } else {
+        setFormError('Não foi possível registrar o briefing. Verifique seus dados e tente novamente.');
+      }
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   const resetBriefing = () => {
@@ -175,6 +207,7 @@ export const PublicShowcaseView: React.FC = () => {
     setClientName('');
     setClientEmail('');
     setClientWhatsApp('');
+    setLgpdConsent(false);
     setFormError(null);
   };
 
@@ -293,33 +326,36 @@ export const PublicShowcaseView: React.FC = () => {
           </div>
         </div>
 
-        {/* Full-Width Proof Strip below hero split */}
+        {/* Full-Width Feature Capabilities Strip below hero split (no fabricated social proof) */}
         <div className="mt-10 grid grid-cols-1 md:grid-cols-3 border border-[#E4E4E7] rounded-xl bg-white divide-y md:divide-y-0 md:divide-x divide-[#E4E4E7]">
           <div className="p-5 sm:p-6">
-            <p className="font-mono text-2xl font-semibold text-[#18181B] tabular-nums">142</p>
-            <p className="text-sm font-medium text-[#18181B] mt-1">
-              Alvarás e licenças deferidos (2022–2026)
+            <p className="font-mono text-xs font-semibold text-[#1F4E43]">01 · Fluxo Unificado</p>
+            <p className="text-sm font-semibold text-[#18181B] mt-1.5">
+              Projeto Legal e Executivo integrados
             </p>
-            <p className="text-xs text-[#52525B] mt-1">
-              Prefeituras da Grande São Paulo, CBPMESP e Vigilância Sanitária.
-            </p>
-          </div>
-          <div className="p-5 sm:p-6">
-            <p className="font-mono text-2xl font-semibold text-[#1F4E43] tabular-nums">39 dias</p>
-            <p className="text-sm font-medium text-[#18181B] mt-1">
-              Tempo médio até emissão de Alvará
-            </p>
-            <p className="text-xs text-[#52525B] mt-1">
-              Protocolo técnico sem erros de quadro de áreas evita ciclos longos de Comunique-se.
+            <p className="text-xs text-[#52525B] mt-1 leading-relaxed">
+              Prefeitura, Corpo de Bombeiros, Vigilância Sanitária e Condomínios acompanhados em
+              paralelo no mesmo cronograma.
             </p>
           </div>
           <div className="p-5 sm:p-6">
-            <p className="font-mono text-2xl font-semibold text-[#18181B] tabular-nums">100%</p>
-            <p className="text-sm font-medium text-[#18181B] mt-1">
-              Rastreabilidade jurídica no Portal
+            <p className="font-mono text-xs font-semibold text-[#1F4E43]">02 · Gestão de Exigências</p>
+            <p className="text-sm font-semibold text-[#18181B] mt-1.5">
+              Controle de Comunique-se com prazo fatal
             </p>
-            <p className="text-xs text-[#52525B] mt-1">
-              Cada prancha, RRT, protocolo e aceite formal fica registrado com carimbo de data e IP.
+            <p className="text-xs text-[#52525B] mt-1 leading-relaxed">
+              Cada protocolo municipal tem contagem de dias por responsável, separando prazos do
+              escritório, cliente e órgão público.
+            </p>
+          </div>
+          <div className="p-5 sm:p-6">
+            <p className="font-mono text-xs font-semibold text-[#1F4E43]">03 · Cofre & Auditoria</p>
+            <p className="text-sm font-semibold text-[#18181B] mt-1.5">
+              Aceite formal de etapas com validade documental
+            </p>
+            <p className="text-xs text-[#52525B] mt-1 leading-relaxed">
+              Cada prancha, RRT, matrícula e aprovação de etapa fica registrada com carimbo de data,
+              hora e endereço IP.
             </p>
           </div>
         </div>
@@ -376,14 +412,14 @@ export const PublicShowcaseView: React.FC = () => {
       <section id="portfolio" className="max-w-[1200px] mx-auto px-4 sm:px-6 py-16">
         <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-10">
           <div>
-            <p className="text-xs font-mono text-[#1F4E43]">Portfólio & Bastidores Legais</p>
+            <p className="text-xs font-mono text-[#1F4E43]">Portfólio & Espaço para Casos Reais</p>
             <h2 className="font-editorial text-2xl sm:text-3xl font-normal text-[#18181B] mt-2">
-              Obras entregues com dossiê de aprovação completo
+              Exemplos demonstrativos de dossiê técnico e legal
             </h2>
           </div>
           <p className="text-sm text-[#52525B] max-w-md">
-            Clique em qualquer projeto para abrir a ficha técnica de bastidores com zoneamento,
-            RRT e cronograma real por órgão.
+            Estudos ilustrativos de tipologia. Clique em qualquer cartão para abrir a estrutura da
+            ficha técnica (zoneamento, RRT e etapas legais) reservada aos projetos reais do escritório.
           </p>
         </div>
 
@@ -539,17 +575,37 @@ export const PublicShowcaseView: React.FC = () => {
               </div>
 
               <div className="mt-7 flex flex-wrap items-center justify-center gap-3">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setArchitectTab('leads');
-                    setActiveView('arquiteto');
-                  }}
-                  className="inline-flex items-center gap-2 rounded-xl bg-[#1F4E43] px-5 py-3 text-sm font-medium text-white hover:bg-[#173C33] transition-colors cursor-pointer whitespace-nowrap"
-                >
-                  Abrir Lead no Painel do Arquiteto (Visão 2)
-                  <ArrowRight className="w-4 h-4" />
-                </button>
+                {currentUser?.tipoConta === 'admin' || currentUser?.tipoConta === 'arquiteto' ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setArchitectTab('leads');
+                      setActiveView('arquiteto');
+                    }}
+                    className="inline-flex items-center gap-2 rounded-xl bg-[#1F4E43] px-5 py-3 text-sm font-medium text-white hover:bg-[#173C33] transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    Abrir Lead no Painel do Arquiteto
+                    <ArrowRight className="w-4 h-4" />
+                  </button>
+                ) : currentUser ? (
+                  <button
+                    type="button"
+                    onClick={() => setActiveView('cliente')}
+                    className="inline-flex items-center gap-2 rounded-xl bg-[#1F4E43] px-5 py-3 text-sm font-medium text-white hover:bg-[#173C33] transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    Acessar Portal do Cliente
+                    <ArrowRight className="w-4 h-4" />
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setIsAuthModalOpen(true)}
+                    className="inline-flex items-center gap-2 rounded-xl bg-[#1F4E43] px-5 py-3 text-sm font-medium text-white hover:bg-[#173C33] transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    Criar Conta de Cliente para Acompanhar
+                    <ArrowRight className="w-4 h-4" />
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={resetBriefing}
@@ -632,7 +688,7 @@ export const PublicShowcaseView: React.FC = () => {
                       Cidade e Bairro do Imóvel *
                     </label>
                     <div className="relative">
-                      <MapPin className="w-4 h-4 text-zinc-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                      <MapPin className="w-4 h-4 text-zinc-600 absolute left-3.5 top-1/2 -translate-y-1/2" aria-hidden="true" />
                       <input
                         id="briefing-city"
                         type="text"
@@ -899,6 +955,42 @@ export const PublicShowcaseView: React.FC = () => {
                       />
                     </div>
                   </div>
+
+                  {/* Explicit LGPD Consent Checkbox (Unchecked by default) */}
+                  <div className="rounded-xl border border-[#E4E4E7] bg-[#F8F7F4] p-4">
+                    <label
+                      htmlFor="briefing-lgpd-consent"
+                      className="flex items-start gap-3 text-xs text-[#18181B] leading-relaxed cursor-pointer"
+                    >
+                      <input
+                        id="briefing-lgpd-consent"
+                        type="checkbox"
+                        checked={lgpdConsent}
+                        onChange={(e) => setLgpdConsent(e.target.checked)}
+                        className="mt-0.5 h-4 w-4 rounded border-zinc-400 text-[#1F4E43] focus:ring-[#1F4E43] shrink-0 cursor-pointer"
+                      />
+                      <span>
+                        Li e concordo com a{' '}
+                        <button
+                          type="button"
+                          onClick={() => onOpenLegalModal('privacidade')}
+                          className="font-semibold text-[#1F4E43] underline underline-offset-2 cursor-pointer"
+                        >
+                          Política de Privacidade
+                        </button>{' '}
+                        e os{' '}
+                        <button
+                          type="button"
+                          onClick={() => onOpenLegalModal('termos')}
+                          className="font-semibold text-[#1F4E43] underline underline-offset-2 cursor-pointer"
+                        >
+                          Termos de Uso
+                        </button>
+                        , e autorizo o uso dos dados informados exclusivamente para análise de
+                        viabilidade e retorno sobre este projeto (LGPD). *
+                      </span>
+                    </label>
+                  </div>
                 </div>
               )}
 
@@ -943,9 +1035,10 @@ export const PublicShowcaseView: React.FC = () => {
                 ) : (
                   <button
                     type="submit"
-                    className="inline-flex items-center gap-2 rounded-xl bg-[#1F4E43] px-6 py-2.5 text-sm font-medium text-white hover:bg-[#173C33] transition-colors cursor-pointer whitespace-nowrap"
+                    disabled={isSubmitting}
+                    className="inline-flex items-center gap-2 rounded-xl bg-[#1F4E43] px-6 py-2.5 text-sm font-medium text-white hover:bg-[#173C33] disabled:opacity-60 transition-colors cursor-pointer whitespace-nowrap"
                   >
-                    Enviar Briefing para Viabilidade
+                    {isSubmitting ? 'Enviando Briefing...' : 'Enviar Briefing para Viabilidade'}
                     <CheckCircle2 className="w-4 h-4" />
                   </button>
                 )}
@@ -955,19 +1048,11 @@ export const PublicShowcaseView: React.FC = () => {
         </div>
       </section>
 
-      {/* Quiet Footer */}
-      <footer className="border-t border-[#E4E4E7] bg-white py-8">
-        <div className="max-w-[1200px] mx-auto px-4 sm:px-6 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 text-xs text-[#52525B]">
-          <div>
-            <span className="font-semibold text-[#18181B]">
-              Studio Vértice Arquitetura & Legalização
-            </span>{' '}
-            <span aria-hidden="true">·</span>{' '}
-            <span className="font-mono">CAU/SP PJ-48291-0</span>
-          </div>
-          <p>São Paulo · Barueri · Campinas · ABC Paulista</p>
-        </div>
-      </footer>
+      {/* Institutional & Legal Footer */}
+      <InstitutionalFooter
+        onOpenModal={onOpenLegalModal}
+        onReopenCookieBanner={onReopenCookies}
+      />
 
       {/* Portfolio Case Behind-The-Scenes Modal */}
       {selectedCase && (
